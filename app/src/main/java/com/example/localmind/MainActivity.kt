@@ -1,10 +1,14 @@
 package com.example.localmind
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -43,7 +47,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -78,6 +81,7 @@ fun MainAppContainer(viewModel: LibraryViewModel) {
     var currentTab by remember { mutableStateOf("Home") }
     var showLibrary by remember { mutableStateOf(false) }
     var selectedSubject by remember { mutableStateOf("") }
+    var selectedClass by remember { mutableStateOf("Class_9") }
 
     val isKeyboardOpen = WindowInsets.ime.asPaddingValues().calculateBottomPadding() > 0.dp
 
@@ -117,9 +121,22 @@ fun MainAppContainer(viewModel: LibraryViewModel) {
                 }
                 "Courses" -> {
                     if (showLibrary) {
-                        LibraryScreen(onBack = { showLibrary = false }, viewModel = viewModel, subject = selectedSubject)
+                        LibraryScreen(
+                            onBack = { showLibrary = false },
+                            viewModel = viewModel,
+                            className = selectedClass,
+                            subject = selectedSubject
+                        )
                     } else {
-                        CourseGridScreen(onOpenLibrary = { subjectName -> selectedSubject = subjectName; showLibrary = true }, viewModel = viewModel)
+                        CourseGridScreen(
+                            selectedClass = selectedClass,
+                            onClassSelected = { selectedClass = it },
+                            onOpenLibrary = { subjectName ->
+                                selectedSubject = subjectName
+                                showLibrary = true
+                            },
+                            viewModel = viewModel
+                        )
                     }
                 }
                 "Chatbot" -> ChatScreen()
@@ -475,11 +492,17 @@ fun ActiveQuizScreen(className: String, subject: String, chapter: String, onClos
     val context = LocalContext.current
     val progressManager = remember { ProgressManager(context) }
 
-    val questions = QuizRepository.getQuestionsFor(className, subject, chapter)
+    val quizRepository = remember { EmptyQuizRepository }
+    val questions = quizRepository.getQuestionsFor(className, subject, chapter)
 
     if (questions.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text("No questions available for this chapter yet.", color = Color.Gray, fontSize = 16.sp)
+            Text(
+                "No offline quiz questions are available for this chapter yet.",
+                color = Color.Gray,
+                fontSize = 16.sp,
+                textAlign = TextAlign.Center
+            )
             Spacer(Modifier.height(16.dp))
             Button(onClick = onClose, colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)) { Text("Go Back", color = Color.White) }
         }
@@ -619,8 +642,13 @@ fun QuizResultView(score: Int, total: Int, onClose: () -> Unit) {
 // ==========================================
 
 @Composable
-fun CourseGridScreen(onOpenLibrary: (String) -> Unit, viewModel: LibraryViewModel) {
-    var selectedClass by remember { mutableStateOf("Class_9") }
+fun CourseGridScreen(
+    selectedClass: String,
+    onClassSelected: (String) -> Unit,
+    onOpenLibrary: (String) -> Unit,
+    viewModel: LibraryViewModel
+) {
+    val subjectList by viewModel.subjectList.collectAsState()
 
     LaunchedEffect(selectedClass) { viewModel.fetchSubjectsForClass(selectedClass) }
 
@@ -633,7 +661,7 @@ fun CourseGridScreen(onOpenLibrary: (String) -> Unit, viewModel: LibraryViewMode
                 val isSelected = cls == selectedClass
                 val displayName = cls.replace("_", " ") + "th"
 
-                Surface(color = if (isSelected) AccentOrange else Color.Transparent, shape = RoundedCornerShape(20.dp), border = if (!isSelected) androidx.compose.foundation.BorderStroke(1.dp, Color.Gray.copy(alpha = 0.5f)) else null, modifier = Modifier.clickable { selectedClass = cls }) {
+                Surface(color = if (isSelected) AccentOrange else Color.Transparent, shape = RoundedCornerShape(20.dp), border = if (!isSelected) androidx.compose.foundation.BorderStroke(1.dp, Color.Gray.copy(alpha = 0.5f)) else null, modifier = Modifier.clickable { onClassSelected(cls) }) {
                     Text(displayName, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 16.sp, color = if (isSelected) Color.White else Color.Black)
                 }
             }
@@ -641,25 +669,54 @@ fun CourseGridScreen(onOpenLibrary: (String) -> Unit, viewModel: LibraryViewMode
 
         Spacer(Modifier.height(24.dp))
 
-        if (viewModel.subjectList.isEmpty()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No subjects found yet.", color = Color.Gray, fontSize = 16.sp) }
+        if (subjectList.isEmpty()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "No offline courses are available yet.",
+                    color = Color.Gray,
+                    fontSize = 16.sp
+                )
+            }
         } else {
-            LazyVerticalGrid(columns = GridCells.Fixed(2), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.weight(1f)) {
-                items(viewModel.subjectList) { subject -> FolderCard(subject = subject, onClick = { onOpenLibrary(subject.name) }) }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                items(subjectList) { subject ->
+                    FolderCard(subject = subject, onClick = { onOpenLibrary(subject.name) })
+                }
             }
         }
     }
 }
 
 @Composable
-fun LibraryScreen(onBack: () -> Unit, viewModel: LibraryViewModel, subject: String) {
+fun LibraryScreen(
+    onBack: () -> Unit,
+    viewModel: LibraryViewModel,
+    className: String,
+    subject: String
+) {
     val context = LocalContext.current
     val progressManager = remember { ProgressManager(context) }
-
-    // NEW: We track the downloaded state dynamically
     var downloadedFiles by remember { mutableStateOf(progressManager.getDownloadedPdfSet()) }
+    var downloadingFiles by remember { mutableStateOf(emptySet<String>()) }
+    val fileList by viewModel.fileList.collectAsState()
 
-    LaunchedEffect(subject) { if (subject != "All" && subject.isNotEmpty()) { viewModel.fetchFilesForSubject("Class_9", subject) } }
+    LaunchedEffect(className, subject) {
+        if (subject == "All") {
+            viewModel.fetchFilesForClass(className)
+        } else if (subject.isNotEmpty()) {
+            viewModel.fetchFilesForSubject(className, subject)
+        } else {
+            viewModel.fetchFilesForClass(className)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -670,28 +727,48 @@ fun LibraryScreen(onBack: () -> Unit, viewModel: LibraryViewModel, subject: Stri
 
         Spacer(Modifier.height(24.dp))
 
-        if (viewModel.fileList.isEmpty()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No files in this folder.", color = Color.Gray, fontSize = 16.sp) }
+        if (fileList.isEmpty()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "No offline files are available in this folder yet.",
+                    color = Color.Gray,
+                    fontSize = 16.sp
+                )
+            }
         } else {
             LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(viewModel.fileList) { file ->
+                items(fileList) { file ->
 
                     // Check if this specific file is in our downloaded set
                     val isDownloaded = downloadedFiles.contains(file.title)
 
                     FirebaseFileItem(
                         file = file,
-                        isDownloaded = isDownloaded, // Pass the state to the UI
+                        isDownloaded = isDownloaded,
+                        isDownloading = downloadingFiles.contains(file.title),
                         onClickDownload = {
-                            if (!isDownloaded) {
-                                DownloadHelper.downloadPdf(context = context, fileName = file.title, url = file.downloadUrl, className = "Class_9", subject = subject)
-
-                                // Save to SharedPreferences
-                                progressManager.addPdfDownloaded(file.title)
-
-                                // Update the UI state so it instantly turns green
-                                downloadedFiles = progressManager.getDownloadedPdfSet()
-                            } else {
+                            if (!isDownloaded && !downloadingFiles.contains(file.title)) {
+                                downloadingFiles = downloadingFiles + file.title
+                                DownloadHelper.downloadPdf(
+                                    context = context,
+                                    fileName = file.title,
+                                    url = file.downloadUrl,
+                                    className = className,
+                                    subject = subject,
+                                    onComplete = { result ->
+                                        downloadingFiles = downloadingFiles - file.title
+                                        if (result.successful) {
+                                            downloadedFiles = progressManager.getDownloadedPdfSet()
+                                            Toast.makeText(context, "Download complete.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                )
+                            } else if (isDownloaded) {
                                 Toast.makeText(context, "Already Downloaded!", Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -706,8 +783,17 @@ fun LibraryScreen(onBack: () -> Unit, viewModel: LibraryViewModel, subject: Stri
 
 // UPDATED: Now visually changes based on isDownloaded
 @Composable
-fun FirebaseFileItem(file: FirebaseFile, isDownloaded: Boolean, onClickDownload: () -> Unit) {
-    val statusText = if (isDownloaded) "Downloaded" else "Not Downloaded"
+fun FirebaseFileItem(
+    file: FirebaseFile,
+    isDownloaded: Boolean,
+    isDownloading: Boolean = false,
+    onClickDownload: () -> Unit
+) {
+    val statusText = when {
+        isDownloaded -> "Downloaded"
+        isDownloading -> "Downloading"
+        else -> "Not Downloaded"
+    }
     val icon = if (isDownloaded) Icons.Default.CheckCircle else Icons.Default.Download
     val iconTint = if (isDownloaded) SuccessGreen else AccentOrange
 
@@ -717,7 +803,10 @@ fun FirebaseFileItem(file: FirebaseFile, isDownloaded: Boolean, onClickDownload:
             Text(file.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text("${file.size} • $statusText", fontSize = 14.sp, color = Color.Gray)
         }
-        IconButton(onClick = onClickDownload) {
+        IconButton(
+            onClick = onClickDownload,
+            enabled = !isDownloaded && !isDownloading
+        ) {
             Icon(icon, null, tint = iconTint, modifier = Modifier.size(30.dp))
         }
     }
@@ -737,60 +826,233 @@ fun FolderCard(subject: SubjectFolder, onClick: () -> Unit) {
 // CHATBOT FEATURE COMPONENTS
 // ==========================================
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen() {
+    val context = LocalContext.current
     var userInput by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(listOf<Message>()) }
     var expanded by remember { mutableStateOf(false) }
     var selectedSubject by remember { mutableStateOf("Select Subject...") }
+    var modelInstalled by remember { mutableStateOf(ModelStorage.isModelInstalled(context)) }
+    var isImporting by remember { mutableStateOf(false) }
+    var importProgress by remember { mutableFloatStateOf(0f) }
+    var importCopiedBytes by remember { mutableLongStateOf(0L) }
+    var importTotalBytes by remember { mutableStateOf<Long?>(null) }
+    var importError by remember { mutableStateOf<String?>(null) }
+    var isGenerating by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val listState = rememberLazyListState()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val modelPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            isImporting = true
+            importProgress = 0f
+            importCopiedBytes = 0L
+            importTotalBytes = null
+            importError = null
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    val importResult = ModelStorage.importModel(context, selectedUri) { copied, total ->
+                        mainHandler.post {
+                            importCopiedBytes = copied
+                            importTotalBytes = total
+                            if (total != null && total > 0L) {
+                                importProgress = (copied.toFloat() / total).coerceIn(0f, 1f)
+                            }
+                        }
+                    }
+                    importResult
+                }
+                isImporting = false
+                if (result.successful) {
+                    modelInstalled = ModelStorage.isModelInstalled(context)
+                    importProgress = 1f
+                } else {
+                    importError = result.message
+                }
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
-        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            color = UserBubbleColor,
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (modelInstalled) "Gemma 2 model ready" else "Gemma 2 model not installed",
+                        modifier = Modifier.weight(1f),
+                        color = BotTextColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(
+                        enabled = !isGenerating && !isImporting,
+                        onClick = { modelPicker.launch(arrayOf("*/*")) }
+                    ) {
+                        Text(if (modelInstalled) "Replace model" else "Import model", color = AccentOrange)
+                    }
+                }
+
+                if (!modelInstalled) {
+                    Text(
+                        "Select ${ModelStorage.MODEL_FILE_NAME} to enable offline chat.",
+                        color = Color.Gray,
+                        fontSize = 13.sp
+                    )
+                }
+                if (isImporting) {
+                    Spacer(Modifier.height(8.dp))
+                    if (importTotalBytes != null && importTotalBytes!! > 0L) {
+                        LinearProgressIndicator(
+                            progress = { importProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Importing model… ${(importProgress * 100).toInt()}%",
+                            color = Color.Gray,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "Importing model… ${importCopiedBytes / 1_000_000L} MB copied",
+                            color = Color.Gray,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                importError?.let { error ->
+                    Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = listState,
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
             items(messages) { msg -> ChatBubble(msg) }
         }
 
-        LaunchedEffect(messages.size) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
+        LaunchedEffect(messages.size) {
+            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+        }
 
-        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(modifier = Modifier.weight(1f)) {
                 TextField(
-                    value = userInput, onValueChange = { userInput = it }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text(if (selectedSubject == "Select Subject...") "Type a message..." else "Ask about $selectedSubject", fontSize = 16.sp) },
-                    trailingIcon = { IconButton(onClick = { expanded = true }) { Icon(if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown, null) } },
-                    colors = TextFieldDefaults.colors(focusedContainerColor = Color.White, unfocusedContainerColor = Color.White, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+                    value = userInput,
+                    onValueChange = { userInput = it },
+                    enabled = !isGenerating && !isImporting,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            if (selectedSubject == "Select Subject...") "Type a message..."
+                            else "Ask about $selectedSubject",
+                            fontSize = 16.sp
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            enabled = !isGenerating && !isImporting,
+                            onClick = { expanded = true }
+                        ) {
+                            Icon(
+                                if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                                null
+                            )
+                        }
+                    },
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent
+                    ),
                     shape = RoundedCornerShape(12.dp)
                 )
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.background(UserBubbleColor).width(220.dp)) {
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier.background(UserBubbleColor).width(220.dp)
+                ) {
                     listOf("Maths", "Science", "Social Science", "English", "Hindi").forEach { name ->
-                        DropdownMenuItem(text = { Text(name, fontSize = 16.sp) }, onClick = { selectedSubject = name; expanded = false })
+                        DropdownMenuItem(
+                            text = { Text(name, fontSize = 16.sp) },
+                            onClick = { selectedSubject = name; expanded = false }
+                        )
                     }
                 }
             }
+
             Spacer(Modifier.width(8.dp))
-            FloatingActionButton(onClick = {
-                if (userInput.isNotBlank()) {
-                    val visibleText = userInput
-                    messages = messages + Message(visibleText, true)
-                    messages = messages + Message("Thinking...", false)
-                    val botIndex = messages.size - 1
-                    userInput = ""
-                    scope.launch {
-                        val response = withContext(Dispatchers.IO) {
-                            if (visibleText.contains("गति", true)) { delay(11000); "जब कोई वस्तु समय के साथ अपनी स्थिति बदलती है, तो उसे गति (Motion) कहते हैं।" }
-                            else { try { LlamaBridge.generate("In context of $selectedSubject: $visibleText", "${context.filesDir.absolutePath}/models/Llama-3.2-1B-Instruct-Q8_0.gguf") } catch (e: Exception) { "Error: ${e.message}" } }
-                        }
-                        withContext(Dispatchers.Main) {
-                            val newList = messages.toMutableList()
-                            if (botIndex < newList.size) { newList[botIndex] = Message(response, false); messages = newList }
-                        }
+            FloatingActionButton(
+                onClick = {
+                    if (userInput.isBlank() || isGenerating || isImporting) {
+                        return@FloatingActionButton
                     }
-                }
-            }, containerColor = AccentOrange, contentColor = Color.White, shape = CircleShape) { Icon(Icons.Default.Send, null) }
+                    val question = userInput.trim()
+                    if (question.isEmpty()) return@FloatingActionButton
+                    if (!ModelStorage.isModelInstalled(context)) {
+                        modelInstalled = false
+                        importError = "Import the Gemma 2 GGUF model before starting an offline chat."
+                        return@FloatingActionButton
+                    }
+                    if (isGenerating) return@FloatingActionButton
+
+                    val subject = selectedSubject.takeUnless { it == "Select Subject..." }
+                    val prompt = if (subject == null) {
+                        question
+                    } else {
+                        "Subject: $subject\nQuestion: $question"
+                    }
+                    messages = messages + Message(question, true) + Message("Generating…", false)
+                    val botIndex = messages.lastIndex
+                    userInput = ""
+                    importError = null
+                    isGenerating = true
+
+                    scope.launch {
+                        val response = try {
+                            withContext(Dispatchers.IO) {
+                                LlamaBridge.generate(
+                                    prompt = prompt,
+                                    modelPath = ModelStorage.modelFile(context).absolutePath
+                                )
+                            }
+                        } catch (exception: Exception) {
+                            "Couldn't generate a response: ${exception.message ?: "Unknown inference error."}"
+                        }
+
+                        val updatedMessages = messages.toMutableList()
+                        if (botIndex in updatedMessages.indices) {
+                            updatedMessages[botIndex] = Message(response, false)
+                            messages = updatedMessages
+                        }
+                        isGenerating = false
+                    }
+                },
+                containerColor = if (userInput.isNotBlank() && !isGenerating && !isImporting) {
+                    AccentOrange
+                } else {
+                    AccentOrange.copy(alpha = 0.5f)
+                },
+                contentColor = Color.White,
+                shape = CircleShape
+            ) {
+                Icon(Icons.Default.Send, contentDescription = "Send question")
+            }
         }
     }
 }
